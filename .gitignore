@@ -2,6 +2,7 @@
 # Python cache
 __pycache__/
 *.pyc
+*.pyo
 
 # Virtual environments
 .venv/
@@ -10,9 +11,35 @@ venv/
 # Secrets and credentials
 .env
 .env.*
+!.env.example
 
 # Application logs
 *.log
 
 # IDE settings
 .vscode/
+
+# Generated vector indexes
+*.faiss
+
+# Generated document chunks
+financial_chunks.json
+microsoft_chunks.json
+
+# Generated financial records
+microsoft_financial_records.json
+
+# Local source documents
+data/
+financial_report.pdf
+financial_report_2025.pdf
+
+# Test caches
+.pytest_cache/
+.coverage
+
+# Operating system files
+.DS_Store
+Thumbs.db
+# Obsolete local embedding script
+/microsoft
