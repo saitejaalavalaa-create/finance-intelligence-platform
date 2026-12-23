@@ -1,0 +1,14 @@
+
+# Automatically normalize text files
+* text=auto
+
+# Use consistent line endings
+*.py text eol=lf
+*.md text eol=lf
+*.txt text eol=lf
+.gitignore text eol=lf
+.gitattributes text eol=lf
+
+# Binary files
+*.pdf binary
+*.faiss binary
