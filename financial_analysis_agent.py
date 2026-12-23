@@ -2,7 +2,7 @@
 import json
 
 from financial_extraction_agent import (
-    extract_financial_data
+    REQUIRED_METRICS, checked_result, validate_value, extract_financial_data
 )
 
 
@@ -27,11 +27,11 @@ def analyze_financial_data(
             "message": "Previous year data is incomplete."
         }
 
-    if current_result["company"] != previous_result["company"]:
+    if not current_result["company"] == previous_result["company"] == "Microsoft":
 
         raise ValueError("Company mismatch.")
 
-    if current_result["unit"] != previous_result["unit"]:
+    if not current_result["unit"] == previous_result["unit"] == "million USD":
 
         raise ValueError("Financial unit mismatch.")
 
@@ -47,6 +47,10 @@ def analyze_financial_data(
 
     previous = previous_result["financial_data"]
 
+    for data in (current, previous):
+        for metric in REQUIRED_METRICS:
+            validate_value(metric, data[metric])
+
     current_revenue = current["Total revenue"]
 
     previous_revenue = previous["Total revenue"]
@@ -54,12 +58,6 @@ def analyze_financial_data(
     operating_income = current["Operating income"]
 
     net_income = current["Net income"]
-
-    # Prevent invalid calculations
-
-    if current_revenue <= 0 or previous_revenue <= 0:
-
-        raise ValueError("Revenue must be positive.")
 
     # Calculate revenue growth
 
@@ -103,6 +101,13 @@ def analyze_financial_data(
         net_profit_margin
         - previous_net_profit_margin
     )
+
+    for value in (
+        current_revenue - previous_revenue, revenue_growth,
+        operating_margin, net_profit_margin, previous_operating_margin,
+        previous_net_profit_margin, operating_margin_change, net_profit_margin_change
+    ):
+        checked_result(value)
 
     # Return structured analysis
 

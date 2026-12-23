@@ -2,7 +2,8 @@
 import json
 import re
 from evidence_coverage import balance_evidence
-import requests
+
+from llm_response import call_ollama_json, LLMResponseError
 
 from financial_extraction_agent import (
     extract_financial_data
@@ -180,27 +181,7 @@ Available evidence:
 {json.dumps(evidence_registry, indent=2)}
 """
 
-    payload = {
-        "model": "qwen2.5:1.5b",
-        "prompt": prompt,
-        "stream": False,
-        "format": "json",
-        "options": {
-            "temperature": 0
-        }
-    }
-
-    response = requests.post(
-        "http://localhost:11434/api/generate",
-        json=payload,
-        timeout=120
-    )
-
-    response.raise_for_status()
-
-    parsed = json.loads(
-        response.json()["response"]
-    )
+    parsed = call_ollama_json(prompt, timeout=120)
 
     # Step 3: Validate the LLM response
 
@@ -219,6 +200,9 @@ Available evidence:
         raise ValueError(
             "Selected IDs must be a list."
         )
+
+    if not any(isinstance(item, str) and item in evidence_registry for item in selected_ids):
+        raise ValueError("LLM selected no valid evidence.")
 
     print("\nLLM selected evidence IDs:")
     print(selected_ids)
@@ -382,9 +366,22 @@ def generate_executive_report(
 
     # Generate qualitative section using the LLM
 
-    business_summary = generate_llm_summary(
-        insights
-    )
+    try:
+        business_summary = generate_llm_summary(
+            insights
+        )
+    except LLMResponseError as error:
+        return {
+            "status": "failed",
+            "message": "Executive summary LLM service unavailable.",
+            "error_category": error.category
+        }
+
+    except ValueError:
+        return {
+            "status": "validation_failed",
+            "message": "Invalid executive summary evidence selection."
+        }
 
     if not validate_summary(
         business_summary,

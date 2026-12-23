@@ -88,6 +88,14 @@ def generate_business_insights(analysis_result):
 
         response = get_rag_response(question)
 
+        if response.get("status") not in ("success", "insufficient_evidence"):
+            return {
+                "status": "failed",
+                "message": "Business research failed.",
+                "error_category": response.get("error_category") or response.get("status") or "invalid_response",
+                "topic": topic
+            }
+
         insights[topic] = {
 
             "question": question,

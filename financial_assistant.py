@@ -1,7 +1,7 @@
 
 import re
 
-from query_router import route_question
+from query_router import route_question, supports_numerical_question
 
 from financial_analysis import (
     calculate_financial_answer,
@@ -10,14 +10,18 @@ from financial_analysis import (
 
 from microsoft_rag import answer_question
 
-from requests.exceptions import RequestException
-
 
 # Step 1: Identify the appropriate workflow
 
 def choose_workflow(question):
 
     question = question.strip().lower()
+
+    if re.search(
+        r"\b(weather|sports?|recipes?|jokes?|ebitda|forecast|predict|"
+        r"apple|amazon|google|alphabet|aapl|amzn|googl?)\b", question
+    ):
+        return "unsupported"
 
     # Direct financial commands
 
@@ -28,7 +32,7 @@ def choose_workflow(question):
 
     narrative_pattern = (
         r"\b(why|factors?|drivers?|strategy|"
-        r"explain|describe|contributed|causes?)\b"
+        r"explain|describe|contributed|causes?|risks?|challenges?|drove|affected)\b"
     )
 
     if re.search(narrative_pattern, question):
@@ -42,7 +46,7 @@ def choose_workflow(question):
     )
 
     if re.search(numerical_pattern, question):
-        return "numerical"
+        return "numerical" if supports_numerical_question(question) else "unsupported"
 
     return "document"
 
@@ -93,6 +97,8 @@ def process_question(question):
         print("Using document RAG engine...")
 
         answer_question(question)
+    else:
+        print("Unsupported question for Microsoft's financial report.")
 
 
 # Step 3: Interactive application
@@ -126,7 +132,7 @@ def main():
             process_question(question)
 
         except (
-            RequestException,
+            OSError,
             ValueError,
             KeyError,
             ZeroDivisionError

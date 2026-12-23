@@ -1,9 +1,15 @@
 
+import logging
+import httpx
 import requests
 import re
-import json
 
-from microsoft_sentence_search import rank_sentences
+from llm_response import call_ollama_json, LLMResponseError
+
+def rank_sentences(question):
+    # Initialize the retrieval models only when document search is needed.
+    from microsoft_sentence_search import rank_sentences as search
+    return search(question)
 
 
 NO_ANSWER = (
@@ -62,27 +68,7 @@ Question:
 {question}
 """
 
-    payload = {
-        "model": "qwen2.5:1.5b",
-        "prompt": prompt,
-        "stream": False,
-        "format": "json",
-        "options": {
-            "temperature": 0
-        }
-    }
-
-    response = requests.post(
-        "http://localhost:11434/api/generate",
-        json=payload,
-        timeout=120
-    )
-
-    response.raise_for_status()
-
-    parsed_output = json.loads(
-        response.json()["response"]
-    )
+    parsed_output = call_ollama_json(prompt, timeout=120)
 
     if not isinstance(parsed_output, dict):
         raise ValueError("Invalid response format.")
@@ -118,6 +104,8 @@ Question:
             break
 
     if not answer_parts:
+        if sentence_ids:
+            raise ValueError("No valid sentence IDs.")
         return NO_ANSWER
 
     return "\n\n".join(answer_parts)
@@ -142,7 +130,25 @@ def validate_citations(answer, results):
 
 def get_rag_response(question):
 
-    relevant_results = rank_sentences(question)
+    try:
+        relevant_results = rank_sentences(question)
+        if not isinstance(relevant_results, list):
+            raise ValueError("Invalid retrieval results.")
+        for result in relevant_results:
+            if not isinstance(result, dict) or not {
+                "chunk_id", "text", "source", "pdf_page"
+            }.issubset(result):
+                raise ValueError("Missing retrieval metadata.")
+        context = build_context(relevant_results)
+    except (ImportError, OSError, RuntimeError, ValueError, KeyError, httpx.HTTPError) as error:
+        logging.getLogger(__name__).warning("Retrieval failed (%s)", type(error).__name__)
+        return {
+            "status": "retrieval_error",
+            "error_category": "retrieval_error",
+            "answer": "Document retrieval failed.",
+            "sources": [],
+            "relevant_sentences": 0
+        }
 
     if not relevant_results:
 
@@ -153,13 +159,29 @@ def get_rag_response(question):
             "relevant_sentences": 0
         }
 
-    context = build_context(relevant_results)
+    try:
+        answer = generate_answer(
+            question,
+            context,
+            relevant_results
+        )
+    except LLMResponseError as error:
+        return {
+            "status": "llm_service_error",
+            "answer": "The document answer service is temporarily unavailable.",
+            "sources": [],
+            "relevant_sentences": len(relevant_results),
+            "error_category": error.category
+        }
 
-    answer = generate_answer(
-        question,
-        context,
-        relevant_results
-    )
+    except ValueError:
+        return {
+            "status": "validation_failed",
+            "error_category": "validation_failed",
+            "answer": "Invalid evidence selection.",
+            "sources": [],
+            "relevant_sentences": len(relevant_results)
+        }
 
     if answer == NO_ANSWER:
 
@@ -174,6 +196,7 @@ def get_rag_response(question):
 
         return {
             "status": "validation_failed",
+            "error_category": "validation_failed",
             "answer": "Citation validation failed.",
             "sources": [],
             "relevant_sentences": len(relevant_results)

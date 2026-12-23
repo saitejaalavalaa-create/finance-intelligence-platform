@@ -1,5 +1,9 @@
 
 import json
+import logging
+from threading import Lock
+from llm_response import LLMResponseError
+from functools import wraps
 
 from typing import TypedDict
 from uuid import uuid4
@@ -37,16 +41,49 @@ class FinancialReportState(TypedDict, total=False):
     report: dict
     status: str
     error: str
+    error_category: str
     approval_status: str
+
+
+def handle_agent_errors(node):
+    """Return a terminal state for agent failures. Approval interrupts stay outside."""
+    @wraps(node)
+    def run(state):
+        try:
+            return node(state)
+        except (OSError, ValueError, ArithmeticError) as error:
+            if isinstance(error, LLMResponseError):
+                category = error.category
+            elif isinstance(error, OSError):
+                category = "file_error"
+            else:
+                category = "invalid_data"
+            logging.getLogger(__name__).warning(
+                "%s failed (%s)", node.__name__, type(error).__name__
+            )
+            return {
+                "status": "failed",
+                "error_category": category,
+                "error": f"{node.__name__} failed ({type(error).__name__})."
+            }
+
+    return run
+
+
+def has_status(result, *statuses):
+    return isinstance(result, dict) and result.get("status") in statuses
 
 
 # Step 2: Financial extraction node
 
+@handle_agent_errors
 def extraction_node(state: FinancialReportState):
 
     print("\n[LangGraph] Financial Extraction Node")
 
-    fiscal_year = state["fiscal_year"]
+    fiscal_year = state.get("fiscal_year")
+    if type(fiscal_year) is not int or not 2 <= fiscal_year <= 9999:
+        return {"status": "failed", "error": "Invalid fiscal year.", "error_category": "invalid_year"}
 
     print("Current fiscal year:", fiscal_year)
     print("Previous fiscal year:", fiscal_year - 1)
@@ -55,19 +92,21 @@ def extraction_node(state: FinancialReportState):
         fiscal_year
     )
 
+    if not has_status(current_data, "success"):
+        return {"status": "failed", "error": "Current year extraction failed.",
+                "error_category": "incomplete_data", "current_data": current_data}
+
     previous_data = extract_financial_data(
         fiscal_year - 1
     )
 
-    if (
-        current_data["status"] != "success"
-        or previous_data["status"] != "success"
-    ):
+    if not has_status(previous_data, "success"):
 
         return {
             "current_data": current_data,
             "previous_data": previous_data,
             "status": "failed",
+            "error_category": "incomplete_data",
             "error": "Financial extraction failed."
         }
 
@@ -82,11 +121,14 @@ def extraction_node(state: FinancialReportState):
 
 # Step 3: Financial analysis node
 
+@handle_agent_errors
 def analysis_node(state: FinancialReportState):
 
     print("\n[LangGraph] Financial Analysis Node")
 
-    if state.get("status") != "extraction_completed":
+    if (state.get("status") != "extraction_completed"
+            or not has_status(state.get("current_data"), "success")
+            or not has_status(state.get("previous_data"), "success")):
 
         return {
             "status": "failed",
@@ -98,7 +140,7 @@ def analysis_node(state: FinancialReportState):
         state["previous_data"]
     )
 
-    if analysis["status"] != "success":
+    if not has_status(analysis, "success"):
 
         return {
             "analysis": analysis,
@@ -116,11 +158,13 @@ def analysis_node(state: FinancialReportState):
 
 # Step 4: Business intelligence node
 
+@handle_agent_errors
 def research_node(state: FinancialReportState):
 
     print("\n[LangGraph] Business Intelligence Node")
 
-    if state.get("status") != "analysis_completed":
+    if (state.get("status") != "analysis_completed"
+            or not has_status(state.get("analysis"), "success")):
 
         return {
             "status": "failed",
@@ -131,14 +175,15 @@ def research_node(state: FinancialReportState):
         state["analysis"]
     )
 
-    if business_result["status"] not in (
-        "success",
-        "partial_success"
-    ):
+    if not isinstance(business_result, dict):
+        raise ValueError("Invalid research result.")
+    if not has_status(business_result, "success", "partial_success"):
 
         return {
             "business_result": business_result,
             "status": "failed",
+            "error_category": (business_result.get("error_category")
+                               or business_result.get("status") or "invalid_response"),
             "error": "Business intelligence research failed."
         }
 
@@ -167,11 +212,14 @@ def research_node(state: FinancialReportState):
 
 # Step 5: Executive summary node
 
+@handle_agent_errors
 def summary_node(state: FinancialReportState):
 
     print("\n[LangGraph] Executive Summary Node")
 
-    if state.get("status") != "research_completed":
+    if (state.get("status") != "research_completed"
+            or not has_status(state.get("analysis"), "success")
+            or not has_status(state.get("business_result"), "success", "partial_success")):
 
         return {
             "status": "failed",
@@ -183,11 +231,15 @@ def summary_node(state: FinancialReportState):
         state["business_result"]
     )
 
-    if report["status"] != "draft":
+    if not isinstance(report, dict):
+        raise ValueError("Invalid report.")
+    if not has_status(report, "draft"):
 
         return {
             "report": report,
             "status": "failed",
+            "error_category": (report.get("error_category")
+                               or report.get("status") or "invalid_response"),
             "error": report.get(
                 "message",
                 "Executive report generation failed."
@@ -207,7 +259,8 @@ def summary_node(state: FinancialReportState):
 
 def approval_node(state: FinancialReportState):
 
-    if state.get("status") != "draft":
+    if (not isinstance(state, dict) or state.get("status") != "draft"
+            or not has_status(state.get("report"), "draft")):
 
         return {
             "status": "failed",
@@ -259,6 +312,9 @@ def approval_node(state: FinancialReportState):
 
     return {
         "status": "failed",
+        "approval_status": "invalid",
+        "report": dict(report, status="failed", approval_status="invalid"),
+        "error_category": "invalid_decision",
         "error": "Invalid approval decision."
     }
 
@@ -384,9 +440,42 @@ builder.add_edge(
 
 checkpointer = InMemorySaver()
 
-graph = builder.compile(
-    checkpointer=checkpointer
-)
+
+class ReportWorkflow:
+    """Serialize starts and resumes on each local checkpoint thread."""
+
+    def __init__(self):
+        self._graph = builder.compile(checkpointer=checkpointer)
+        # Bound the lock count even when clients generate a UUID per request.
+        self._locks = [Lock() for _ in range(64)]
+
+    def get_state(self, config):
+        return self._graph.get_state(config)
+
+    def invoke(self, input, config):
+        settings = config["configurable"]
+        thread = settings["thread_id"]
+        if settings.get("checkpoint_id") or settings.get("checkpoint_ns"):
+            raise ValueError("Use the current report thread, not a historical checkpoint.")
+        with self._locks[hash(str(thread)) % len(self._locks)]:
+            pending = self.get_state(config).interrupts
+            if isinstance(input, Command):
+                if not pending or input.resume is None or input.update or input.goto:
+                    raise ValueError("A pending approval and a resume decision are required.")
+                return self._graph.invoke(input, config)
+            if pending:
+                raise ValueError("Approval pending. Resume the existing report first.")
+            if not isinstance(input, dict):
+                raise ValueError("Expected a report request.")
+
+            # LangGraph merges updates. Overwrite every channel for a new run,
+            # including a missing year, without deleting checkpoint history.
+            initial = dict.fromkeys(FinancialReportState.__annotations__)
+            initial.update(fiscal_year=input.get("fiscal_year"), status="started")
+            return self._graph.invoke(initial, config)
+
+
+graph = ReportWorkflow()
 
 
 # Step 10: Execute workflow

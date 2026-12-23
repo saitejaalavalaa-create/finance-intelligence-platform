@@ -1,9 +1,35 @@
 import requests
-import json
 import re
+
+from llm_response import call_ollama_json
+
+
+# Model commands omit the company. Only accept unambiguous numerical
+# requests in this single-company application's supported vocabulary.
+_NUMERICAL_WORDS = frozenset("""
+    microsoft microsofts msft corporation corp what which is was were are the a an
+    how much many did does do has have had its it for of in on at from through to
+    between and by over during as compared with compare versus vs against change
+    show me give tell find get calculate compute please can could you provide
+    report reported earn earned generate generated make made amount total annual
+    fiscal year years fy yoy end ended last previous current per percentage percent
+    increase increased grow grew growth rate revenue revenues operating net profit
+    margin margins million millions billion billions usd dollars dollar value figure
+    be s
+""".split())
+
+
+def supports_numerical_question(question):
+    words = set(re.findall(r"[^\W\d_]+", question.casefold()))
+    if words & {"its", "it"} and not words & {"microsoft", "microsofts", "msft"}:
+        return False
+    return (words <= _NUMERICAL_WORDS
+            and bool(words & {"revenue", "revenues", "margin", "margins"}))
 
 
 def route_question(question):
+    if not supports_numerical_question(question):
+        return None
 
     prompt = f"""
 You are a financial query router for Microsoft.
@@ -41,27 +67,7 @@ User question:
 {question}
 """
 
-    payload = {
-        "model": "qwen2.5:1.5b",
-        "prompt": prompt,
-        "stream": False,
-        "format": "json",
-        "options": {
-            "temperature": 0
-        }
-    }
-
-    response = requests.post(
-        "http://localhost:11434/api/generate",
-        json=payload,
-        timeout=120
-    )
-
-    response.raise_for_status()
-
-    result = response.json()
-
-    parsed_output = json.loads(result["response"])
+    parsed_output = call_ollama_json(prompt, timeout=120)
 
     if not isinstance(parsed_output, dict):
         return None

@@ -1,11 +1,31 @@
 
 import re
+from json import JSONDecodeError
+from query_router import supports_numerical_question
+
+import requests
+import httpx
+from ollama import ResponseError
 
 from langchain_ollama import ChatOllama
 
 from langchain_core.prompts import ChatPromptTemplate
 
 from langchain_core.output_parsers import JsonOutputParser
+from langchain_core.exceptions import (
+    LangChainException,
+    ModelConnectionError,
+    ModelTimeoutError,
+    OutputParserException
+)
+
+from llm_response import (
+    CONNECTION_ERROR,
+    HTTP_ERROR,
+    INVALID_INNER_JSON,
+    LLMResponseError,
+    TIMEOUT_ERROR
+)
 
 from financial_analysis import (
     calculate_financial_answer,
@@ -19,6 +39,7 @@ llm = ChatOllama(
     model="qwen2.5:1.5b",
     temperature=0,
     base_url="http://localhost:11434",
+    client_kwargs={"timeout": 120},
     format="json"
 )
 
@@ -81,10 +102,43 @@ chain = prompt | llm | parser
 # Step 5: Route and validate financial questions
 
 def route_with_langchain(question):
+    if not supports_numerical_question(question):
+        return None
 
-    result = chain.invoke({
-        "question": question
-    })
+    try:
+        result = chain.invoke({
+            "question": question
+        })
+    except (OutputParserException, JSONDecodeError) as error:
+        raise LLMResponseError(
+            INVALID_INNER_JSON,
+            "The model returned malformed JSON."
+        ) from error
+    except ValueError as error:
+        # ChatOllama uses a plain ValueError when the stream has no chunks.
+        if str(error) != "No data received from Ollama stream.":
+            raise
+        raise LLMResponseError("empty_response", "Ollama returned no data.") from error
+    except (ModelTimeoutError, requests.Timeout, httpx.TimeoutException, TimeoutError) as error:
+        raise LLMResponseError(
+            TIMEOUT_ERROR,
+            "The Ollama request timed out."
+        ) from error
+    except (ModelConnectionError, requests.ConnectionError, httpx.NetworkError, ConnectionError) as error:
+        raise LLMResponseError(
+            CONNECTION_ERROR,
+            "The Ollama service is unavailable."
+        ) from error
+    except (requests.RequestException, httpx.HTTPError, ResponseError) as error:
+        raise LLMResponseError(
+            HTTP_ERROR,
+            "The Ollama service request failed."
+        ) from error
+    except LangChainException as error:
+        raise LLMResponseError(
+            "model_error",
+            "The Ollama service request failed."
+        ) from error
 
     if not isinstance(result, dict):
         return None
@@ -157,6 +211,6 @@ if __name__ == "__main__":
 
             print(answer)
 
-        except Exception as error:
+        except (OSError, ValueError, ArithmeticError) as error:
 
             print("Application error:", error)

@@ -1,5 +1,7 @@
 
 import re
+import logging
+from query_router import supports_numerical_question
 
 from typing import TypedDict
 
@@ -16,6 +18,7 @@ from financial_analysis import (
     COMMAND_PATTERN
 )
 
+from llm_response import LLMResponseError
 from langchain_router import route_with_langchain
 
 from microsoft_rag import get_rag_response
@@ -29,6 +32,8 @@ class FinancialState(TypedDict, total=False):
     workflow: str
     command: str
     status: str
+    error_category: str
+    company: str
     answer: str
     sources: list[dict]
     relevant_sentences: int
@@ -37,9 +42,14 @@ class FinancialState(TypedDict, total=False):
 
 def router_node(state: FinancialState):
 
-    question = state["question"]
+    question = state.get("question")
+    if not isinstance(question, str) or not question.strip():
+        return {"workflow": "stop", "status": "failed", "answer": "A question is required."}
 
     workflow = choose_workflow(question)
+    if workflow == "unsupported":
+        return {"workflow": workflow, "status": "unsupported",
+                "answer": "Unsupported question for Microsoft's financial report."}
 
     print("\n[Router Node]")
     print("Selected workflow:", workflow)
@@ -55,7 +65,12 @@ def financial_node(state: FinancialState):
 
     print("\n[Financial Node]")
 
-    question = state["question"]
+    question = state.get("question")
+    if not isinstance(question, str) or not question.strip():
+        return {"status": "failed", "answer": "A question is required."}
+
+    if not supports_numerical_question(question):
+        return {"status": "unsupported", "answer": "Unsupported financial question."}
 
     if re.fullmatch(
         COMMAND_PATTERN,
@@ -66,11 +81,17 @@ def financial_node(state: FinancialState):
 
     else:
 
-        command = route_with_langchain(question)
+        try:
+            command = route_with_langchain(question)
+        except LLMResponseError as error:
+            logging.getLogger(__name__).warning("Numerical router failed (%s)", type(error).__name__)
+            return {"status": "llm_service_error", "error_category": error.category,
+                    "answer": "Financial routing service unavailable."}
 
     if command is None:
 
         return {
+            "status": "unsupported",
             "answer": (
                 "Unsupported calculation or "
                 "missing financial parameters."
@@ -79,9 +100,17 @@ def financial_node(state: FinancialState):
 
     print("Generated command:", command)
 
-    answer = calculate_financial_answer(command)
+    try:
+        answer = calculate_financial_answer(command)
+    except (OSError, ValueError, ArithmeticError) as error:
+        logging.getLogger(__name__).warning("Calculation failed (%s)", type(error).__name__)
+        category = "file_error" if isinstance(error, OSError) else "invalid_data"
+        return {"status": "failed", "error_category": category,
+                "answer": "Unable to calculate from financial records."}
 
     return {
+        "status": "success",
+        "company": "Microsoft",
         "command": command,
         "answer": answer
     }
@@ -93,12 +122,24 @@ def document_node(state: FinancialState):
 
     print("\n[Document RAG Node]")
 
-    question = state["question"]
+    question = state.get("question")
+    if not isinstance(question, str) or not question.strip():
+        return {"status": "failed", "answer": "A question is required."}
 
-    response = get_rag_response(question)
+    try:
+        response = get_rag_response(question)
+        if not isinstance(response, dict) or not {
+            "status", "answer", "sources", "relevant_sentences"
+        }.issubset(response):
+            raise ValueError("Invalid document response.")
+    except (OSError, ValueError) as error:
+        logging.getLogger(__name__).warning("Document search failed (%s)", type(error).__name__)
+        return {"status": "failed", "error_category": getattr(error, "category", "retrieval_error"),
+                "answer": "Document search failed."}
 
     return {
         "status": response["status"],
+        "error_category": response.get("error_category"),
         "answer": response["answer"],
         "sources": response["sources"],
         "relevant_sentences": response["relevant_sentences"]
@@ -149,7 +190,9 @@ builder.add_conditional_edges(
     select_next_node,
     {
         "numerical": "financial",
-        "document": "document"
+        "document": "document",
+        "unsupported": END,
+        "stop": END
     }
 )
 
@@ -202,6 +245,6 @@ if __name__ == "__main__":
 
             print(result["answer"])
 
-        except Exception as error:
+        except (OSError, ValueError, ArithmeticError) as error:
 
             print("Workflow error:", error)

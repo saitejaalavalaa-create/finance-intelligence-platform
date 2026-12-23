@@ -1,18 +1,21 @@
 
 import json
 import re
+from financial_extraction_agent import checked_result, validate_value
 from query_router import route_question
-from requests.exceptions import RequestException
 
 
 # Step 1: Load financial records
 
-with open(
-    "microsoft_financial_records.json",
-    "r",
-    encoding="utf-8"
-) as file:
-    records = json.load(file)
+def load_records():
+    try:
+        with open("microsoft_financial_records.json", encoding="utf-8") as file:
+            records = json.load(file)
+    except OSError as error:
+        raise OSError("Financial records unavailable.") from error
+    if not isinstance(records, list) or not all(isinstance(row, dict) for row in records):
+        raise ValueError("Expected a list of financial records.")
+    return records
 
 
 COMMAND_PATTERN = (
@@ -24,15 +27,28 @@ COMMAND_PATTERN = (
 
 # Step 2: Financial record lookup
 
-def get_financial_record(metric, year):
+def get_financial_record(metric, year, records=None):
 
+    if records is None:
+        records = load_records()
+    match = None
     for record in records:
+        if not isinstance(record, dict) or type(record.get("fiscal_year")) is not int:
+            raise ValueError("Invalid financial record.")
+        if record.get("metric") != metric or record["fiscal_year"] != year:
+            continue
+        if record.get("company") != "Microsoft":
+            continue
+        if match is not None:
+            raise ValueError(f"Duplicate metric: {metric}")
+        if record.get("unit") != "million USD":
+            raise ValueError("Invalid financial unit.")
+        if not {"value", "source", "pdf_page"} <= record.keys():
+            raise ValueError("Incomplete financial record.")
+        match = record
 
-        if (
-            record["metric"] == metric
-            and record["fiscal_year"] == year
-        ):
-            return record
+    if match is not None:
+        return match
 
     raise ValueError(
         f"No data found for {metric} in {year}"
@@ -84,6 +100,7 @@ def calculate_financial_answer(command):
     if second_year:
         second_year = int(second_year)
 
+    records = load_records()
     used_records = []
 
     if calculation == "revenue growth":
@@ -95,23 +112,23 @@ def calculate_financial_answer(command):
             raise ValueError("Enter the earlier year first.")
 
         old_record = get_financial_record(
-            "Total revenue", first_year
+            "Total revenue", first_year, records
         )
 
         new_record = get_financial_record(
-            "Total revenue", second_year
+            "Total revenue", second_year, records
         )
 
         old_revenue = old_record["value"]
         new_revenue = new_record["value"]
 
-        if old_revenue <= 0:
-            raise ValueError("Invalid base revenue.")
+        validate_value("Total revenue", old_revenue)
+        validate_value("Total revenue", new_revenue)
 
-        growth = (
+        growth = checked_result((
             (new_revenue - old_revenue)
             / old_revenue
-        ) * 100
+        ) * 100)
 
         answer = (
             f"Revenue growth from {first_year} "
@@ -129,10 +146,11 @@ def calculate_financial_answer(command):
             raise ValueError("Please provide only one year.")
 
         revenue_record = get_financial_record(
-            "Total revenue", first_year
+            "Total revenue", first_year, records
         )
 
         revenue = revenue_record["value"]
+        validate_value("Total revenue", revenue)
 
         used_records.append(revenue_record)
 
@@ -146,12 +164,13 @@ def calculate_financial_answer(command):
         elif calculation == "net profit margin":
 
             income_record = get_financial_record(
-                "Net income", first_year
+                "Net income", first_year, records
             )
 
             net_income = income_record["value"]
 
-            margin = (net_income / revenue) * 100
+            validate_value("Net income", net_income)
+            margin = checked_result((net_income / revenue) * 100)
 
             answer = (
                 f"Net profit margin in {first_year}: "
@@ -163,12 +182,13 @@ def calculate_financial_answer(command):
         elif calculation == "operating margin":
 
             income_record = get_financial_record(
-                "Operating income", first_year
+                "Operating income", first_year, records
             )
 
             operating_income = income_record["value"]
 
-            margin = (operating_income / revenue) * 100
+            validate_value("Operating income", operating_income)
+            margin = checked_result((operating_income / revenue) * 100)
 
             answer = (
                 f"Operating margin in {first_year}: "
@@ -190,7 +210,7 @@ def calculate_financial_answer(command):
 def main():
 
     print("\n--- Microsoft Financial Assistant ---")
-    print("Financial records loaded:", len(records))
+
     print("Company: Microsoft")
     print("Available fiscal years: 2024, 2025, 2026")
     print("Type 'exit' to close.")
@@ -234,7 +254,7 @@ def main():
             print(answer)
 
         except (
-            RequestException,
+            OSError,
             ValueError,
             KeyError,
             ZeroDivisionError
